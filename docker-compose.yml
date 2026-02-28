@@ -1,0 +1,218 @@
+# docker-compose.yml
+
+services:
+  # ======================
+  # ZOOKEEPER & KAFKA
+  # ======================
+  zookeeper:
+    image: confluentinc/cp-zookeeper:7.5.0
+    container_name: zookeeper
+    environment:
+      ZOOKEEPER_CLIENT_PORT: 2181
+      ZOOKEEPER_TICK_TIME: 2000
+    ports:
+      - "2181:2181"
+    networks:
+      - yt-network
+
+  kafka:
+    image: confluentinc/cp-kafka:7.5.0
+    container_name: kafka
+    depends_on:
+      - zookeeper
+    ports:
+      - "29092:29092"
+    environment:
+      KAFKA_BROKER_ID: 1
+      KAFKA_ZOOKEEPER_CONNECT: zookeeper:2181
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka:9092
+      KAFKA_LISTENERS: PLAINTEXT://0.0.0.0:9092
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+    healthcheck:
+      test: [ "CMD", "kafka-broker-api-versions", "--bootstrap-server", "localhost:9092" ]
+      interval: 10s
+      timeout: 10s
+      retries: 5
+      start_period: 30s
+    networks:
+      - yt-network
+
+  kafka-producer:
+    build:
+      context: ./kafka
+      dockerfile: Dockerfile
+    container_name: kafka-producer
+    depends_on:
+      - kafka
+    environment:
+      KAFKA_BROKER: kafka:9092
+      KAFKA_TOPIC: youtube_comments
+      YOUTUBE_API_KEY: ${YOUTUBE_API_KEY}
+      YOUTUBE_LIVE_URLS: ${YOUTUBE_LIVE_URLS}
+    volumes:
+      - ./kafka:/app
+    restart: on-failure
+    networks:
+      - yt-network
+
+  # ======================
+  # HDFS (HADOOP)
+  # ======================
+  namenode:
+    image: bde2020/hadoop-namenode:2.0.0-hadoop3.2.1-java8
+    container_name: namenode
+    volumes:
+      - hadoop_namenode:/hadoop/dfs/name
+    environment:
+      - CLUSTER_NAME=test
+    ports:
+      - "9870:9870"
+      - "9000:9000"
+    networks:
+      - yt-network
+
+  datanode:
+    image: bde2020/hadoop-datanode:2.0.0-hadoop3.2.1-java8
+    container_name: datanode
+    volumes:
+      - hadoop_datanode:/hadoop/dfs/data
+    environment:
+      - SERVICE_PRECONDITION=namenode:9870
+    ports:
+      - "9864:9864"
+    networks:
+      - yt-network
+
+  # ======================
+  # HIVE (METASTORE & SERVER)
+  # ======================
+  hive-metastore-db:
+    image: postgres:9.6
+    container_name: hive-metastore-db
+    environment:
+      - POSTGRES_DB=metastore
+      - POSTGRES_USER=hive
+      - POSTGRES_PASSWORD=hive
+    networks:
+      - yt-network
+
+  hive-metastore:
+    image: bde2020/hive:2.3.2-postgresql-metastore
+    container_name: hive-metastore
+    environment:
+      - SERVICE_PRECONDITION=namenode:9870 datanode:9864 hive-metastore-db:5432
+      - HIVE_CORE_CONF_javax_jdo_option_ConnectionURL=jdbc:postgresql://hive-metastore-db/metastore
+      - HIVE_CORE_CONF_javax_jdo_option_ConnectionDriverName=org.postgresql.Driver
+      - HIVE_CORE_CONF_javax_jdo_option_ConnectionUserName=hive
+      - HIVE_CORE_CONF_javax_jdo_option_ConnectionPassword=hive
+      - HIVE_SITE_CONF_datanucleus_schema_autoCreateAll=true
+      - HIVE_SITE_CONF_hive_metastore_schema_verification=false
+      - CORE_CONF_fs_defaultFS=hdfs://namenode:8020
+    command: /opt/hive/bin/hive --service metastore
+    ports:
+      - "9083:9083"
+    depends_on:
+      - hive-metastore-db
+      - namenode
+      - datanode
+    restart: on-failure
+    networks:
+      - yt-network
+
+  hive-server:
+    image: bde2020/hive:2.3.2-postgresql-metastore
+    container_name: hive-server
+    environment:
+      - HIVE_CORE_CONF_javax_jdo_option_ConnectionURL=jdbc:postgresql://hive-metastore-db/metastore
+      - HIVE_CORE_CONF_javax_jdo_option_ConnectionDriverName=org.postgresql.Driver
+      - HIVE_CORE_CONF_javax_jdo_option_ConnectionUserName=hive
+      - HIVE_CORE_CONF_javax_jdo_option_ConnectionPassword=hive
+      - SERVICE_PRECONDITION=hive-metastore:9083
+      - CORE_CONF_fs_defaultFS=hdfs://namenode:8020
+    ports:
+      - "10000:10000"
+    depends_on:
+      - hive-metastore
+    restart: on-failure
+    networks:
+      - yt-network
+
+  # ======================
+  # SPARK (OFFICIEL)
+  # ======================
+  spark-master:
+    image: apache/spark:3.4.1
+    container_name: spark-master
+    command: /opt/spark/bin/spark-class org.apache.spark.deploy.master.Master
+    ports:
+      - "8080:8080"
+      - "7077:7077"
+    networks:
+      - yt-network
+
+  spark-worker:
+    image: apache/spark:3.4.1
+    container_name: spark-worker
+    depends_on:
+      - spark-master
+    command: /opt/spark/bin/spark-class org.apache.spark.deploy.worker.Worker spark://spark-master:7077
+    networks:
+      - yt-network
+
+  # ======================
+  # SPARK STREAMING JOB
+  # ======================
+  spark-streaming-job:
+    build:
+      context: ./spark
+      dockerfile: Dockerfile
+    container_name: spark-streaming-job
+    depends_on:
+      - spark-master
+      - kafka
+      - hive-server
+    environment:
+      SPARK_MASTER: spark://spark-master:7077
+      KAFKA_BROKER: kafka:9092
+      HIVE_THRIFT_URI: thrift://hive-server:10000
+    volumes:
+      - ./spark:/app
+    command: >
+      /opt/spark/bin/spark-submit --master spark://spark-master:7077 --jars /opt/spark/jars/extra/spark-sql-kafka-0-10_2.12-3.4.1.jar,/opt/spark/jars/extra/kafka-clients-3.4.1.jar,/opt/spark/jars/extra/spark-token-provider-kafka-0-10_2.12-3.4.1.jar,/opt/spark/jars/extra/commons-pool2-2.11.1.jar /app/streaming.py
+    restart: on-failure
+    networks:
+      - yt-network
+
+  # ======================
+  # STREAMLIT DASHBOARD
+  # ======================
+  streamlit:
+    build:
+      context: ./visualization
+      dockerfile: Dockerfile
+    container_name: streamlit
+    ports:
+      - "8501:8501"
+    depends_on:
+      - hive-server
+    environment:
+      HIVE_HOST: hive-server
+      HIVE_PORT: 10000
+    volumes:
+      - ./visualization:/app
+    networks:
+      - yt-network
+
+# ======================
+# NETWORKS
+# ======================
+networks:
+  yt-network:
+    driver: bridge
+
+# ======================
+# VOLUMES (optionnel)
+# ======================
+volumes:
+  hadoop_namenode:
+  hadoop_datanode:

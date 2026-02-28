@@ -1,0 +1,3 @@
+pyspark
+textblob
+kafka-python

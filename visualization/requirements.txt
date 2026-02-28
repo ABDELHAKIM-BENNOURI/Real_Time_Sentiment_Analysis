@@ -1,0 +1,11 @@
+streamlit
+pandas
+pyhive
+thrift
+sasl
+thrift_sasl
+matplotlib
+seaborn
+plotly
+kafka-python
+textblob

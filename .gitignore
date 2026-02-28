@@ -1,0 +1,25 @@
+# Environments
+.env
+
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+venv/
+env/
+.venv/
+.env/
+
+# IDEs and Editors
+.vscode/
+.idea/
+*.swp
+*.swo
+
+# Docker
+docker-compose.override.yml
+
+# Hadoop & Hive Data (If any local data is generated outside Docker volumes)
+/hadoop_data/
+metastore_db/
+derby.log

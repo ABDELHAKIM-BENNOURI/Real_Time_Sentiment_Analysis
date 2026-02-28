@@ -1,0 +1,10 @@
+google-api-python-client
+kafka-python
+pyspark
+textblob
+streamlit
+pandas
+pyhive
+thrift
+sasl
+thrift_sasl
